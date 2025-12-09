@@ -1,0 +1,248 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Simulasi Parabola (Enhanced: Drag + RK4)</title>
+<style>
+  body{font-family:Inter,system-ui,Arial;background:#071b2d;color:#e6eefc;margin:12px}
+  .wrap{max-width:1100px;margin:0 auto;display:grid;grid-template-columns:1fr 360px;gap:16px}
+  .card{background:rgba(255,255,255,0.04);padding:14px;border-radius:12px}
+  canvas{background:linear-gradient(180deg,#eaf2ff,#bcd7ff);width:100%;height:480px;border-radius:8px;display:block}
+  label{font-size:13px;color:#aab8d6}
+  input[type=range]{width:100%}
+  .controls{display:flex;flex-direction:column;gap:8px}
+  .row{display:flex;gap:8px;align-items:center}
+  button{background:#60a5fa;border:0;color:#042238;padding:8px 12px;border-radius:8px;cursor:pointer}
+  button.secondary{background:transparent;border:1px solid rgba(255,255,255,0.08);color:#e6eefc}
+  .stat{background:rgba(255,255,255,0.03);padding:8px;border-radius:8px;font-size:13px}
+  .small{font-size:12px;color:#94a3b8}
+  footer{font-size:12px;color:#9aa9c6;margin-top:8px}
+  select,input[type=checkbox]{padding:6px;border-radius:6px;border:1px solid rgba(255,255,255,0.06);background:transparent;color:inherit}
+</style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="card">
+      <h2 style="margin:.2rem 0">Simulasi Lempar Bola — Enhanced</h2>
+      <canvas id="canvas" width="900" height="480"></canvas>
+      <div class="small">Model numerik: pilihan integrator &amp; drag (tahanan udara). Klik <strong>Start</strong>.</div>
+    </div>
+
+    <div class="card">
+      <div class="controls">
+        <label>Kecepatan awal V₀ (m/s) <strong id="v0Label">15</strong></label>
+        <input id="v0" type="range" min="0" max="60" value="15" step="0.1">
+
+        <label>Sudut θ (°) <strong id="thetaLabel">45</strong></label>
+        <input id="theta" type="range" min="0" max="90" value="45" step="0.1">
+
+        <label>Gravitasi g (m/s²) <strong id="gLabel">10</strong></label>
+        <input id="g" type="range" min="1" max="20" value="10" step="0.1">
+
+        <label>Koefisien drag (k) <span class="small">0 = no drag</span> <strong id="kLabel">0.00</strong></label>
+        <input id="k" type="range" min="0" max="1" value="0" step="0.005">
+
+        <label>Integrator</label>
+        <select id="integrator">
+          <option value="euler">Euler semi-implicit (fast)</option>
+          <option value="rk4">RK4 (accurate)</option>
+        </select>
+
+        <div style="display:flex;gap:8px">
+          <button id="startBtn">Start</button>
+          <button id="pauseBtn" class="secondary">Pause</button>
+          <button id="resetBtn" class="secondary">Reset</button>
+        </div>
+
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:8px">
+          <div class="stat"><strong>t (s)</strong><div id="time">0.00</div></div>
+          <div class="stat"><strong>pos (m)</strong><div id="pos">x=0.00,y=0.00</div></div>
+          <div class="stat"><strong>range (analitik)</strong><div id="range">-</div></div>
+          <div class="stat"><strong>Hmax (analitik)</strong><div id="hmax">-</div></div>
+          <div class="stat"><strong>T total (analitik)</strong><div id="tflight">-</div></div>
+          <div class="stat"><strong>v (m/s)</strong><div id="vel">vx=0,vy=0</div></div>
+        </div>
+      </div>
+      <footer>
+        Persamaan gerak (dengan drag laminar sederhana): m dv/dt = -m g ĵ - k v (vektor)
+        <div class="small">Model drag di sini dipakai sebagai gaya proporsional terhadap v: F_drag = -k v (sederhana, bukan ½ρCdA v²). Untuk massa default 1 kg (perhitungan a = (F_net)/m).</div>
+      </footer>
+    </div>
+  </div>
+
+<script>
+/*
+ Enhanced projectile:
+ - dua integrator: semi-implicit Euler & RK4
+ - drag linear: Fd = -k * v  (k>=0; k=0 = no drag)
+ - mass m dianggap 1 kg (atau gaya dibagi m sehingga a terhitung)
+ - coordinate: x right, y up
+*/
+
+const canvas = document.getElementById('canvas'), ctx = canvas.getContext('2d');
+const v0S = document.getElementById('v0'), thetaS = document.getElementById('theta'), gS = document.getElementById('g'), kS = document.getElementById('k'), integratorSel = document.getElementById('integrator');
+const v0Label = document.getElementById('v0Label'), thetaLabel = document.getElementById('thetaLabel'), gLabel = document.getElementById('gLabel'), kLabel = document.getElementById('kLabel');
+const timeEl = document.getElementById('time'), posEl = document.getElementById('pos'), velEl = document.getElementById('vel');
+const rangeEl = document.getElementById('range'), hmaxEl = document.getElementById('hmax'), tflightEl = document.getElementById('tflight');
+const startBtn = document.getElementById('startBtn'), pauseBtn = document.getElementById('pauseBtn'), resetBtn = document.getElementById('resetBtn');
+
+let V0 = +v0S.value, thetaDeg = +thetaS.value, g = +gS.value, k = +kS.value;
+let state = 'stopped'; let lastTs = null;
+const mass = 1.0; // kg
+
+let sim = { t:0, x:0, y:0, vx:0, vy:0, path:[] };
+
+function updateUI(){
+  V0 = +v0S.value; thetaDeg = +thetaS.value; g = +gS.value; k = +kS.value;
+  v0Label.textContent = V0.toFixed(1); thetaLabel.textContent = thetaDeg.toFixed(1);
+  gLabel.textContent = g.toFixed(1); kLabel.textContent = k.toFixed(2);
+  computeAnalytic();
+}
+v0S.oninput = thetaS.oninput = gS.oninput = kS.oninput = updateUI;
+
+function computeAnalytic(){
+  const th = thetaDeg*Math.PI/180;
+  const R = (k===0) ? (V0*V0*Math.sin(2*th)/g) : NaN; // analytic only valid without drag (k=0)
+  const H = (k===0) ? (V0*V0*Math.sin(th)*Math.sin(th)/(2*g)) : NaN;
+  const T = (k===0) ? (2*V0*Math.sin(th)/g) : NaN;
+  rangeEl.textContent = isFinite(R)? R.toFixed(3)+' m' : '— (drag)';
+  hmaxEl.textContent = isFinite(H)? H.toFixed(3)+' m' : '— (drag)';
+  tflightEl.textContent = isFinite(T)? T.toFixed(3)+' s' : '— (drag)';
+  return {R,H,T};
+}
+
+function resetSim(){
+  const th = thetaDeg*Math.PI/180;
+  sim.t = 0; sim.x = 0; sim.y = 0;
+  sim.vx = V0*Math.cos(th); sim.vy = V0*Math.sin(th);
+  sim.path = [{x:0,y:0}]; state = 'stopped';
+  updateHUD();
+  drawScene();
+}
+
+startBtn.onclick = ()=>{
+  if(state!=='running'){ if(state==='stopped') resetSim(); state='running'; lastTs=null; requestAnimationFrame(loop); }
+}
+pauseBtn.onclick = ()=>{ state = (state==='running') ? 'paused' : (state==='paused' ? 'running' : state); if(state==='running'){ lastTs=null; requestAnimationFrame(loop); } }
+resetBtn.onclick = ()=>{ resetSim(); computeAnalytic(); }
+
+function updateHUD(){ timeEl.textContent = sim.t.toFixed(2); posEl.textContent = `x=${sim.x.toFixed(2)}, y=${Math.max(0,sim.y).toFixed(2)}`; velEl.textContent = `vx=${sim.vx.toFixed(2)}, vy=${sim.vy.toFixed(2)}`; }
+
+function worldToCanvas(xm, ym, metersToPixel){
+  const margin=40; const px = margin + xm*metersToPixel; const py = canvas.height - margin - ym*metersToPixel;
+  return {px,py};
+}
+
+function drawScene(){
+  // determine scale by analytic (or by path if available)
+  const ana = computeAnalytic();
+  let maxX = isFinite(ana.R) ? Math.max(10, ana.R) : Math.max(10, sim.x+10);
+  let maxY = isFinite(ana.H) ? Math.max(5, ana.H) : Math.max(5, sim.y+5);
+  const margin=40; const availW = canvas.width - margin*2; const availH = canvas.height - margin*2;
+  const metersToPixel = Math.min(availW/(maxX*1.1), availH/(maxY*1.3)) || 15;
+
+  ctx.clearRect(0,0,canvas.width,canvas.height);
+  // axes
+  ctx.strokeStyle='#94a3b8'; ctx.lineWidth=1;
+  ctx.beginPath(); ctx.moveTo(margin,canvas.height-margin); ctx.lineTo(canvas.width-margin,canvas.height-margin); ctx.moveTo(margin,canvas.height-margin); ctx.lineTo(margin,margin); ctx.stroke();
+  ctx.fillStyle='#64748b'; ctx.font='12px Arial';
+  for(let xm=0; xm<=Math.ceil(maxX); xm+=Math.max(1,Math.ceil(maxX/8))){
+    const p = worldToCanvas(xm,0,metersToPixel); ctx.fillRect(p.px-0.5, canvas.height-margin-3, 1.5,6); ctx.fillText(`${xm}m`, p.px-8, canvas.height-margin+16);
+  }
+  for(let ym=0; ym<=Math.ceil(maxY); ym+=Math.max(1,Math.ceil(maxY/6))){
+    const p = worldToCanvas(0,ym,metersToPixel); ctx.fillRect(margin-3, p.py-0.5, 6,1.5); ctx.fillText(`${ym}m`, 6, p.py+4);
+  }
+
+  // analytic path (blue) only if no drag
+  if(isFinite(ana.R)){
+    ctx.strokeStyle='#2563eb'; ctx.lineWidth=2; ctx.beginPath();
+    const steps=240;
+    for(let i=0;i<=steps;i++){
+      const x = ana.R * (i/steps);
+      const th = thetaDeg*Math.PI/180;
+      const y = x*Math.tan(th) - (g*x*x)/(2*V0*V0*Math.cos(th)*Math.cos(th));
+      const p = worldToCanvas(x,y,metersToPixel);
+      if(i===0) ctx.moveTo(p.px,p.py); else ctx.lineTo(p.px,p.py);
+    }
+    ctx.stroke();
+  }
+
+  // numeric path (red)
+  if(sim.path.length>0){
+    ctx.strokeStyle='#ff4d6d'; ctx.lineWidth=2; ctx.beginPath();
+    sim.path.forEach((pt,i)=>{ const p=worldToCanvas(pt.x,Math.max(0,pt.y),metersToPixel); if(i===0) ctx.moveTo(p.px,p.py); else ctx.lineTo(p.px,p.py); });
+    ctx.stroke();
+  }
+
+  // projectile
+  const proj = worldToCanvas(sim.x,Math.max(0,sim.y),metersToPixel);
+  ctx.fillStyle='#042238'; ctx.beginPath(); ctx.arc(proj.px,proj.py,8,0,Math.PI*2); ctx.fill();
+  ctx.strokeStyle='#ff4d6d'; ctx.lineWidth=2; ctx.stroke();
+}
+
+function loop(ts){
+  if(state!=='running') return;
+  if(!lastTs) lastTs = ts;
+  let dt = Math.min((ts - lastTs)/1000, 0.05); lastTs = ts;
+  stepSim(dt);
+  updateHUD(); drawScene();
+  if(state==='running') requestAnimationFrame(loop);
+}
+
+// acceleration function: returns {ax,ay} given velocity (vx,vy)
+function accel(vx,vy){
+  // gravity downward, drag proportional to velocity (linear): Fd = -k * v
+  // so acceleration = (-k*vx/m, -g - k*vy/m)
+  const ax = (-k * vx)/mass;
+  const ay = -g + (-k * vy)/mass;
+  return {ax, ay};
+}
+
+// integrators
+function stepSim(dt){
+  if(integratorSel.value === 'euler'){ // semi-implicit Euler
+    // update velocities by acceleration at current velocity
+    const a1 = accel(sim.vx, sim.vy);
+    sim.vx += a1.ax * dt;
+    sim.vy += a1.ay * dt;
+    sim.x += sim.vx * dt;
+    sim.y += sim.vy * dt;
+    sim.t += dt;
+    sim.path.push({x:sim.x, y:sim.y});
+  } else { // RK4 on velocity & position (state: x,y,vx,vy)
+    // define derivatives
+    // dx/dt = vx, dy/dt = vy
+    // dvx/dt = ax(vx,vy), dvy/dt = ay(vx,vy)
+    const s = sim;
+    const deriv = (state) => {
+      return {
+        dx: state.vx,
+        dy: state.vy,
+        dvx: accel(state.vx, state.vy).ax,
+        dvy: accel(state.vx, state.vy).ay
+      };
+    };
+    const k1 = deriv({x:s.x,y:s.y,vx:s.vx,vy:s.vy});
+    const k2 = deriv({x:s.x + 0.5*dt*k1.dx, y:s.y + 0.5*dt*k1.dy, vx:s.vx + 0.5*dt*k1.dvx, vy:s.vy + 0.5*dt*k1.dvy});
+    const k3 = deriv({x:s.x + 0.5*dt*k2.dx, y:s.y + 0.5*dt*k2.dy, vx:s.vx + 0.5*dt*k2.dvx, vy:s.vy + 0.5*dt*k2.dvy});
+    const k4 = deriv({x:s.x + dt*k3.dx, y:s.y + dt*k3.dy, vx:s.vx + dt*k3.dvx, vy:s.vy + dt*k3.dvy});
+    sim.x += dt*(k1.dx + 2*k2.dx + 2*k3.dx + k4.dx)/6;
+    sim.y += dt*(k1.dy + 2*k2.dy + 2*k3.dy + k4.dy)/6;
+    sim.vx += dt*(k1.dvx + 2*k2.dvx + 2*k3.dvx + k4.dvx)/6;
+    sim.vy += dt*(k1.dvy + 2*k2.dvy + 2*k3.dvy + k4.dvy)/6;
+    sim.t += dt;
+    sim.path.push({x:sim.x, y:sim.y});
+  }
+
+  // ground collision
+  if(sim.y <= 0 && sim.t > 0.001){
+    sim.y = 0; state = 'stopped';
+    drawScene();
+  }
+}
+
+updateUI(); resetSim(); computeAnalytic(); drawScene();
+</script>
+</body>
+</html>
